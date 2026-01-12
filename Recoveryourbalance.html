@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Emergency Recovery Withdraw</title>
+
+<style>
+body{margin:0;font-family:system-ui;background:#0b0b0b;color:#e9eef2}
+.card{max-width:620px;margin:24px auto;background:#111;border:1px solid rgba(255,255,255,.12);border-radius:18px;padding:18px}
+.row{display:flex;gap:10px;align-items:center}
+.btn{width:100%;padding:12px;border-radius:12px;border:0;font-weight:800;cursor:pointer}
+.btn.primary{background:#1b5cff;color:#fff}
+.btn.alt{background:#2a2a2a;color:#fff}
+.btn.danger{background:#ff4d4d;color:#111}
+input{width:100%;padding:12px;border-radius:12px;border:1px solid rgba(255,255,255,.15);background:#0c0c0c;color:#fff}
+.pill{display:inline-block;padding:6px 10px;border-radius:999px;background:#222;font-size:12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.hr{height:1px;background:rgba(255,255,255,.1);margin:14px 0}
+.muted{font-size:12px;color:rgba(233,238,242,.65)}
+.ok{color:#4dff88}
+.err{color:#ff6b6b}
+</style>
+</head>
+
+<body>
+<div class="card">
+
+<h2>🔐 Emergency Recovery Withdraw</h2>
+<p class="muted">
+This page works <b>directly with smart contracts</b>.  
+No server. No keys. No trust.
+</p>
+
+<div class="hr"></div>
+
+<div class="row">
+<button class="btn primary" id="mmBtn">Connect MetaMask</button>
+<button class="btn alt" id="wcBtn">WalletConnect</button>
+</div>
+
+<div class="hr"></div>
+
+<div>
+<div class="muted">Connected Recovery Wallet</div>
+<div id="recoveryAddr" class="pill">--</div>
+</div>
+
+<div class="hr"></div>
+
+<label class="muted">Original User Address</label>
+<input id="userAddr" placeholder="0x..." />
+
+<div class="hr"></div>
+
+<div class="grid">
+<div class="pill">Deposit: <b id="dep">--</b></div>
+<div class="pill">Profit: <b id="prof">--</b></div>
+<div class="pill">Total: <b id="total">--</b></div>
+<div class="pill">Remaining Today: <b id="remain">--</b></div>
+</div>
+
+<div class="hr"></div>
+
+<label class="muted">Withdraw To (whitelisted)</label>
+<input id="toAddr" placeholder="0x..." />
+
+<label class="muted">Amount</label>
+<input id="amount" placeholder="0.0" />
+
+<button class="btn danger" id="withdrawBtn">Execute Withdraw</button>
+
+<div class="hr"></div>
+<div id="status" class="muted">Status: Ready</div>
+
+</div>
+
+<!-- ethers v5 -->
+<script src="https://cdn.jsdelivr.net/npm/ethers@5.7.2/dist/ethers.umd.min.js"></script>
+<!-- walletconnect -->
+<script src="https://unpkg.com/@walletconnect/web3-provider@1.8.0/dist/umd/index.min.js"></script>
+
+<script>
+/* ================= CONFIG ================= */
+const BSC_CHAIN_ID = 56;
+const RPC = "https://bsc-dataseed.binance.org";
+
+const ACCOUNT_CONTRACT = "0xFcdA99bFD088C8d618e717CDDa979dB495366a26";
+const EXECUTOR_CONTRACT = "0x7fFFF05d383a00f2a2D93Bc6f7fB845DD2fB1855";
+
+const WC_PROJECT_ID = "2ca9cd5b6b0cafef0a5ffcce44638859";
+
+const accountAbi = [
+ "function getUserInfo(address) view returns (uint256,uint256,uint256,uint256)"
+];
+
+const executorAbi = [
+ "function withdraw(address,address,uint256)",
+ "function recoveryExecutor(address) view returns (address)",
+ "function withdrawWhitelist(address,address) view returns (bool)",
+ "function maxWithdrawPerTx() view returns (uint256)",
+ "function maxWithdrawPerDay() view returns (uint256)",
+ "function dailyWithdrawn(address) view returns (uint256)"
+];
+
+/* ================= STATE ================= */
+let provider, signer, accountC, executorC;
+
+/* ================= UI ================= */
+const $ = id => document.getElementById(id);
+const status = msg => $("status").textContent = "Status: " + msg;
+
+/* ================= CONNECT ================= */
+async function connectMetaMask(){
+ if(!window.ethereum) return status("MetaMask not found");
+ provider = new ethers.providers.Web3Provider(window.ethereum);
+ await provider.send("eth_requestAccounts",[]);
+ signer = provider.getSigner();
+ await afterConnect();
+}
+
+async function connectWC(){
+ const wc = new WalletConnectProvider.default({
+   rpc:{56:RPC},
+   chainId:56,
+   projectId:WC_PROJECT_ID
+ });
+ await wc.enable();
+ provider = new ethers.providers.Web3Provider(wc);
+ signer = provider.getSigner();
+ await afterConnect();
+}
+
+async function afterConnect(){
+ const addr = await signer.getAddress();
+ $("recoveryAddr").textContent = addr;
+ accountC = new ethers.Contract(ACCOUNT_CONTRACT,accountAbi,provider);
+ executorC = new ethers.Contract(EXECUTOR_CONTRACT,executorAbi,signer);
+ status("Wallet connected");
+}
+
+/* ================= READ ================= */
+async function refresh(){
+ const user = $("userAddr").value;
+ if(!ethers.utils.isAddress(user)) return;
+
+ const info = await accountC.getUserInfo(user);
+ $("dep").textContent = ethers.utils.formatEther(info[0]);
+ $("prof").textContent = ethers.utils.formatEther(info[1]);
+ $("total").textContent = ethers.utils.formatEther(info[3]);
+
+ const maxDay = await executorC.maxWithdrawPerDay();
+ const used = await executorC.dailyWithdrawn(user);
+ $("remain").textContent = ethers.utils.formatEther(maxDay.sub(used));
+}
+
+/* ================= WITHDRAW ================= */
+async function withdraw(){
+ const user = $("userAddr").value;
+ const to = $("toAddr").value;
+ const amt = $("amount").value;
+
+ if(!ethers.utils.isAddress(user) || !ethers.utils.isAddress(to))
+   return status("Invalid address");
+
+ const rec = await executorC.recoveryExecutor(user);
+ if(rec.toLowerCase() !== (await signer.getAddress()).toLowerCase())
+   return status("Not authorized recovery wallet");
+
+ const ok = await executorC.withdrawWhitelist(user,to);
+ if(!ok) return status("Destination not whitelisted");
+
+ const value = ethers.utils.parseEther(amt);
+
+ status("Sending transaction...");
+ const tx = await executorC.withdraw(user,to,value);
+ await tx.wait();
+ status("Withdraw confirmed ✅");
+ refresh();
+}
+
+/* ================= EVENTS ================= */
+$("mmBtn").onclick = connectMetaMask;
+$("wcBtn").onclick = connectWC;
+$("withdrawBtn").onclick = withdraw;
+$("userAddr").onblur = refresh;
+</script>
+</body>
+</html>
